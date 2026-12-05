@@ -212,3 +212,36 @@ def tune_lgb(P, deadline):
     study.optimize(objective, n_trials=OPTUNA_TRIALS, timeout=max(1.0, deadline - time.time()))
     log("optuna best:", study.best_params, "loss", study.best_value)
     return {**LGB_DEFAULT, **study.best_params}
+
+
+
+# 5. blending
+def choose_blend(P, val):
+    """val[model][t] = validation probabilities. Pick one weight per model and one crowd
+    shrink W for the whole instrument, by log score on the 20% validation respondents."""
+    names = list(val)
+    marg = {t: P.marginal(t, P.tr_pos) for t in P.targets}
+    yv = {t: P.Y[t][P.va_pos] for t in P.targets}
+
+    def score(w, W):
+        total, cells = 0.0, 0
+        for t in P.targets:
+            mix = sum(w[i] * val[m][t] for i, m in enumerate(names))
+            q = W * mix + (1 - W) * marg[t]
+            total += np.log(np.clip(q[np.arange(len(yv[t])), yv[t]], 1e-9, 1)).sum()
+            cells += len(yv[t])
+        return total / max(cells, 1)
+
+    steps = np.arange(0, 1.01, 0.25)
+    best = (-np.inf, None, 0.0)
+    for w in itertools.product(steps, repeat=len(names)):
+        if abs(sum(w) - 1.0) > 1e-9:
+            continue
+        for W in np.arange(0.0, 1.0, 0.05):
+            s = score(w, W)
+            if s > best[0]:
+                best = (s, dict(zip(names, w)), W)
+    base = score([1.0 / len(names)] * len(names), 0.0)       # W=0 -> pure crowd
+    log("blend:", best[1], "W =", round(best[2], 2), "val score", round(best[0], 4),
+        "| crowd-only", round(base, 4))
+    return best[1], best[2]
