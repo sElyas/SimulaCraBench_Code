@@ -106,3 +106,13 @@ def fit_lgb(P, fit_pos, y, pred_pos, K, params, ev=None, n_est=300):
     m = lgb.LGBMClassifier(n_estimators=n_est, verbose=-1, random_state=SEED, **params)
     m.fit(P.X.iloc[fit_pos], y, **kw)
     return place(m.predict_proba(P.X.iloc[pred_pos]), m.classes_, K), (m.best_iteration_ or n_est)
+
+
+
+def fit_cat(P, fit_pos, y, pred_pos, K, n_est=200):
+    from catboost import CatBoostClassifier
+    m = CatBoostClassifier(loss_function="MultiClass", iterations=n_est, depth=4,
+                           learning_rate=0.1, l2_leaf_reg=5.0, random_seed=SEED,
+                           verbose=0, allow_writing_files=False)
+    m.fit(P.Xcb.iloc[fit_pos], y, cat_features=list(P.Xcb.columns))
+    return place(m.predict_proba(P.Xcb.iloc[pred_pos]), m.classes_, K)
