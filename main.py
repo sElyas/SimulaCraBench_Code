@@ -134,3 +134,45 @@ def fit_tabicl(P, fit_pos, y, pred_pos, K, max_context=4000):
     y = y[:max_context]
     clf.fit(P.Xnum[fit_pos], y)
     return place(clf.predict_proba(P.Xnum[pred_pos]), clf.classes_, K)
+
+
+
+# ------------------------------------------------------------------ 3. multi-task MLP
+def fit_mlp(P, tr_rows, pred_rows, epochs=25):
+    """One network, one shared hidden trunk, one output head per PREDICT item."""
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    torch.manual_seed(SEED)
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    ts = P.targets
+    Kmax = max(P.K.values())
+    valid = torch.tensor([[k < P.K[t] for k in range(Kmax)] for t in ts], device=dev)
+    X = torch.tensor(P.Xoh, device=dev)
+    Y = torch.tensor(P.Ymat, device=dev)
+
+    trunk = nn.Sequential(nn.Linear(X.shape[1], 256), nn.ReLU(), nn.Dropout(0.25),
+                          nn.Linear(256, 256), nn.ReLU(), nn.Dropout(0.25)).to(dev)
+    head = nn.Linear(256, len(ts) * Kmax).to(dev)
+    opt = torch.optim.AdamW(list(trunk.parameters()) + list(head.parameters()),
+                            lr=1e-3, weight_decay=1e-2)
+
+    def logits(x):
+        z = head(trunk(x)).view(len(x), len(ts), Kmax)
+        return z.masked_fill(~valid, -1e9)           # options that do not exist get ~0 prob
+
+    tr = torch.tensor(tr_rows, device=dev)
+    for _ in range(epochs):
+        trunk.train()
+        perm = tr[torch.randperm(len(tr), device=dev)]
+        for s in range(0, len(perm), 256):
+            b = perm[s:s + 256]
+            loss = F.cross_entropy(logits(X[b]).reshape(-1, Kmax), Y[b].reshape(-1))
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+    trunk.eval()
+    with torch.no_grad():
+        out = F.softmax(logits(X[torch.tensor(pred_rows, device=dev)]), dim=-1).cpu().numpy()
+    return out                                        # (rows, items, Kmax)
+
