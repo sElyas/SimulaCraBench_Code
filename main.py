@@ -32,3 +32,59 @@ def log(*a):
     if DEBUG:
         print(*a, flush=True)
 
+class Prep:
+    """Everything derived from (frame, schema)"""
+
+    def __init__(self, frame, schema):
+        items = schema["items"]
+        gated = schema["gated_value"]
+
+        #need to seperate data to masked questions and non masked
+        def options(name):
+            vals = list(items[name]["values"])
+            if items[name].get("gate"):
+                vals.append(gated)          # "never asked" is a real, scored answer
+            return vals
+        
+        self.given = [k for k, v in items.items() if v["class"] == "GIVEN"]
+        self.targets = [k for k, v in items.items() if v["class"] == "PREDICT"]
+        self.n = len(frame)
+        self.opts = {t: options(t) for t in self.targets}
+        self.K = {t: len(self.opts[t]) for t in self.targets}
+
+        # features: category dtype for small columns, numeric codes for big ones (LightGBM)
+        self.X = pd.DataFrame(index=range(self.n))
+        # strings for CatBoost, float array with NaN for TabICL, one-hot for the MLP
+        self.Xcb = pd.DataFrame(index=range(self.n))
+        num_cols, oh_parts = [], []
+        for c in self.given:
+            o = options(c)
+            cat = pd.Categorical(frame[c].to_numpy(), categories=o)
+            codes = cat.codes.astype(int)                       # -1 = missing
+            num = np.where(codes >= 0, codes, np.nan)
+            self.X[c] = cat if len(o) <= MAX_CAT else num
+            self.Xcb[c] = np.where(codes >= 0, codes, len(o)).astype(str)
+            num_cols.append(num)
+            oh = np.zeros((self.n, len(o) + 1), np.float32)
+            oh[np.arange(self.n), np.where(codes >= 0, codes, len(o))] = 1.0
+            oh_parts.append(oh)
+        self.Xnum = np.column_stack(num_cols).astype(np.float32)
+        self.Xoh = np.hstack(oh_parts)
+
+        # targets: option index, or -1 where blank
+        self.Y = {t: pd.Categorical(frame[t].to_numpy(), categories=self.opts[t]).codes.astype(int)
+                  for t in self.targets}
+        self.Ymat = np.column_stack([self.Y[t] for t in self.targets])
+
+        complete = (self.Ymat >= 0).all(axis=1)
+        self.comp_pos = np.flatnonzero(complete)
+        rng = np.random.default_rng(SEED)
+        rng.shuffle(self.comp_pos)
+        n_val = int(len(self.comp_pos) * VAL_FRAC)
+        self.va_pos, self.tr_pos = self.comp_pos[:n_val], self.comp_pos[n_val:]
+
+    def marginal(self, t, rows):
+        y = self.Y[t][rows]
+        c = np.bincount(y[y >= 0], minlength=self.K[t]) + 1.0   # +1 = Laplace smoothing
+        return c / c.sum()
+
