@@ -245,3 +245,97 @@ def choose_blend(P, val):
     log("blend:", best[1], "W =", round(best[2], 2), "val score", round(best[0], 4),
         "| crowd-only", round(base, 4))
     return best[1], best[2]
+
+
+# 6. scoring format
+def predict(frame, schema, models=None, fitters=None):
+    t0 = time.time()
+    deadline = t0 + TOTAL_BUDGET
+    P = Prep(frame, schema)
+    want = models or MODELS
+    fit = {"lgb": None, "cat": fit_cat, "tabicl": fit_tabicl}
+    if fitters:
+        fit.update(fitters)
+
+    if len(P.va_pos) < 50:                       # too little data to validate anything
+        out = {t: np.tile(P.marginal(t, P.comp_pos), (P.n, 1)) for t in P.targets}
+        return assemble(P, frame, {t: out[t] for t in P.targets})
+
+    lgb_params = tune_lgb(P, t0 + OPTUNA_SECONDS) if "lgb" in want else None
+
+    # fiting on 80%, predict the 20% ----
+    val, best_iter, active = {}, {}, []
+    mlp_val = None
+    for m in want:
+        try:
+            if m == "mlp":
+                mlp_val = fit_mlp(P, P.tr_pos, P.va_pos)
+                val[m] = {t: mlp_val[:, j, :P.K[t]] for j, t in enumerate(P.targets)}
+            else:
+                val[m] = {}
+                for t in P.targets:
+                    K = P.K[t]
+                    y_tr, y_va = P.Y[t][P.tr_pos], P.Y[t][P.va_pos]
+                    if len(np.unique(y_tr)) < 2 or time.time() > t0 + 0.55 * TOTAL_BUDGET:
+                        val[m][t] = np.tile(P.marginal(t, P.tr_pos), (len(y_va), 1))
+                        continue
+                    if m == "lgb":
+                        keep = np.isin(y_va, np.unique(y_tr))
+                        p, bi = fit_lgb(P, P.tr_pos, y_tr, P.va_pos, K, lgb_params,
+                                        ev=(P.va_pos[keep], y_va[keep]) if keep.any() else None)
+                        best_iter[t] = bi
+                    elif m == "tabicl" and "tabicl" not in (fitters or {}):
+                        p = fit["tabicl"](P, P.tr_pos, y_tr, P.va_pos, K)
+                    else:
+                        p = fit[m](P, P.tr_pos, y_tr, P.va_pos, K)
+                    val[m][t] = p
+            active.append(m)
+            log(m, "validation done at", round(time.time() - t0), "s")
+        except Exception as e:              # a missing library or a crash only drops that model
+            log("SKIPPED", m, "->", repr(e)[:150])
+            val.pop(m, None)
+
+    weights, W = choose_blend(P, {m: val[m] for m in active}) if active else ({}, 0.0)
+
+    # ---- final fit on all labelled rows, predict every blank ----
+    mlp_all = None
+    if weights.get("mlp", 0) > 0:
+        mlp_all = fit_mlp(P, P.comp_pos, np.arange(P.n))
+    probs = {}
+    for j, t in enumerate(P.targets):
+        K = P.K[t]
+        held = np.flatnonzero(P.Y[t] < 0)
+        fit_pos = np.flatnonzero(P.Y[t] >= 0)
+        y = P.Y[t][fit_pos]
+        marg = P.marginal(t, fit_pos)
+        mix = np.zeros((len(held), K))
+        if len(held) and len(np.unique(y)) > 1 and time.time() < deadline:
+            for m, w in weights.items():
+                if w == 0:
+                    continue
+                if m == "mlp":
+                    p = mlp_all[held, j, :K]
+                elif m == "lgb":
+                    p, _ = fit_lgb(P, fit_pos, y, held, K, lgb_params,
+                                   n_est=max(20, int(best_iter.get(t, 150) * 1.2)))
+                elif m == "tabicl" and "tabicl" not in (fitters or {}):
+                    p = fit["tabicl"](P, fit_pos, y, held, K)
+                else:
+                    p = fit[m](P, fit_pos, y, held, K)
+                mix += w * p
+            q = W * mix + (1 - W) * marg
+        else:
+            q = np.tile(marg, (len(held), 1))
+        q = (1 - EPS) * q + EPS * marg
+        probs[t] = dict(zip(held.tolist(), q / q.sum(axis=1, keepdims=True)))
+    return assemble(P, frame, probs)
+
+
+def assemble(P, probs):
+    """Grader order: rows top to bottom, within a row the PREDICT items in schema order."""
+    out = []
+    for r in range(P.n):
+        for t in P.targets:
+            if P.Y[t][r] < 0:
+                out.append([float(x) for x in probs[t][r]])
+    return out
