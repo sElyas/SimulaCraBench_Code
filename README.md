@@ -1,11 +1,6 @@
 # SimulaCraBench_Code
 
 Predicts hidden survey answers as probability vectors using LightGBM, CatBoost, an MLP and TabICL v2, blended by validation log score
-# [Project name]: survey completion for SimulacraBench
-
-[Two sentences: what the task is, what your model does, e.g. "Predicts hidden survey
-answers as probability vectors using LightGBM, CatBoost, an MLP and TabICL v2, blended by
-validation log score."]
 
 # 1. How to run
 
