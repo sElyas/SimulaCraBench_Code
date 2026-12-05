@@ -88,3 +88,21 @@ class Prep:
         c = np.bincount(y[y >= 0], minlength=self.K[t]) + 1.0   # +1 = Laplace smoothing
         return c / c.sum()
 
+
+# 2. per-item models
+def place(p, classes, K):
+    """Models only know classes seen in training; put their columns into a K-wide array."""
+    out = np.zeros((p.shape[0], K))
+    out[:, np.asarray(classes, dtype=int)] = p
+    return out
+
+
+def fit_lgb(P, fit_pos, y, pred_pos, K, params, ev=None, n_est=300):
+    import lightgbm as lgb
+    kw = {}
+    if ev is not None:
+        kw = dict(eval_set=[(P.X.iloc[ev[0]], ev[1])],
+                  callbacks=[lgb.early_stopping(30, verbose=False)])
+    m = lgb.LGBMClassifier(n_estimators=n_est, verbose=-1, random_state=SEED, **params)
+    m.fit(P.X.iloc[fit_pos], y, **kw)
+    return place(m.predict_proba(P.X.iloc[pred_pos]), m.classes_, K), (m.best_iteration_ or n_est)
