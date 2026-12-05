@@ -137,7 +137,7 @@ def fit_tabicl(P, fit_pos, y, pred_pos, K, max_context=4000):
 
 
 
-# ------------------------------------------------------------------ 3. multi-task MLP
+# 3. multi-task MLP
 def fit_mlp(P, tr_rows, pred_rows, epochs=25):
     """One network, one shared hidden trunk, one output head per PREDICT item."""
     import torch
@@ -176,3 +176,39 @@ def fit_mlp(P, tr_rows, pred_rows, epochs=25):
         out = F.softmax(logits(X[torch.tensor(pred_rows, device=dev)]), dim=-1).cpu().numpy()
     return out                                        # (rows, items, Kmax)
 
+
+#  4. Optuna
+def tune_lgb(P, deadline):
+    """Search LightGBM settings by validation log loss on a handful of items."""
+    try:
+        import optuna
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+    except Exception:
+        return dict(LGB_DEFAULT)
+    rng = np.random.default_rng(SEED)
+    pool = [t for t in P.targets if len(np.unique(P.Y[t][P.tr_pos])) > 1]
+    items = list(rng.choice(pool, size=min(OPTUNA_ITEMS, len(pool)), replace=False)) if pool else []
+    if not items:
+        return dict(LGB_DEFAULT)
+
+    def objective(trial):
+        params = dict(
+            learning_rate=trial.suggest_float("learning_rate", 0.02, 0.15, log=True),
+            num_leaves=trial.suggest_int("num_leaves", 4, 48, log=True),
+            min_child_samples=trial.suggest_int("min_child_samples", 10, 150, log=True),
+            reg_lambda=trial.suggest_float("reg_lambda", 0.1, 30.0, log=True),
+        )
+        total = 0.0
+        for t in items:
+            y_tr, y_va = P.Y[t][P.tr_pos], P.Y[t][P.va_pos]
+            keep = np.isin(y_va, np.unique(y_tr))
+            p, _ = fit_lgb(P, P.tr_pos, y_tr, P.va_pos, P.K[t], params,
+                           ev=(P.va_pos[keep], y_va[keep]) if keep.any() else None)
+            total += -np.log(np.clip(p[np.arange(len(y_va)), y_va], 1e-6, 1)).mean()
+        return total / len(items)
+
+    study = optuna.create_study(direction="minimize",
+                                sampler=optuna.samplers.TPESampler(seed=SEED))
+    study.optimize(objective, n_trials=OPTUNA_TRIALS, timeout=max(1.0, deadline - time.time()))
+    log("optuna best:", study.best_params, "loss", study.best_value)
+    return {**LGB_DEFAULT, **study.best_params}
