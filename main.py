@@ -116,3 +116,21 @@ def fit_cat(P, fit_pos, y, pred_pos, K, n_est=200):
                            verbose=0, allow_writing_files=False)
     m.fit(P.Xcb.iloc[fit_pos], y, cat_features=list(P.Xcb.columns))
     return place(m.predict_proba(P.Xcb.iloc[pred_pos]), m.classes_, K)
+
+
+
+
+_TABICL = {}
+
+
+def fit_tabicl(P, fit_pos, y, pred_pos, K, max_context=4000):
+    """TabICL is pretrained: .fit() just stores the context rows, .predict_proba() reads them.
+    NOTE: untested here; the constructor arguments depend on the installed tabicl version."""
+    from tabicl import TabICLClassifier
+    if "clf" not in _TABICL:
+        _TABICL["clf"] = TabICLClassifier(random_state=SEED)
+    clf = _TABICL["clf"]
+    fit_pos = fit_pos[:max_context]
+    y = y[:max_context]
+    clf.fit(P.Xnum[fit_pos], y)
+    return place(clf.predict_proba(P.Xnum[pred_pos]), clf.classes_, K)
