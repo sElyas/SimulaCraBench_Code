@@ -29,7 +29,7 @@ python make_sandbox.py --schema data/unhcr.json --out _sandbox/unhcr
 
 # Step 4: score the model.
 ```
-python score.py --submission ../my-project --data _sandbox/unicef --schema data/unicef.json --phase 2
+python score.py --submission ../SimulaCraBench_Code --data _sandbox/unicef --schema data/unicef.json --phase 2
 ```
 `score.py` builds a fresh virtual environment from `SimulaCraBench_Code/requirements.txt` (this needs internet), runs `predict()` with the network cut, and prints `PASS` and a skill score.
 Skill 0 means "as good as predicting the crowd's answer shares"; higher is better.
